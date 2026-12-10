@@ -1,299 +1,125 @@
-import pygame
+"""Pygame front end: drawing, keyboard input and the main loop.
+
+Game rules and ghost AI live in game_logic.py.
+"""
+
 import sys
-import random
-import heapq
+from pathlib import Path
 
-pygame.init()
+import pygame
 
-# Game settings
-SCREEN_WIDTH = 560
-SCREEN_HEIGHT = 620
+from game_logic import POWER_PELLET, PELLET, WALL, Game, LAYOUT
+
 CELL_SIZE = 20
-FPS = 4
+HUD_HEIGHT = 30
+SCREEN_WIDTH = len(LAYOUT[0]) * CELL_SIZE
+SCREEN_HEIGHT = len(LAYOUT) * CELL_SIZE + HUD_HEIGHT
+FPS = 6
 
 BLACK = (0, 0, 0)
 WHITE = (255, 255, 255)
-BLUE = (0, 0, 255)
-YELLOW = (255, 255, 0)
-RED = (255, 0, 0)
+BLUE = (33, 33, 222)
 GREEN = (0, 255, 0)
-CYAN = (0, 255, 255)
-PINK = (255, 192, 203)
+YELLOW = (255, 255, 0)
 
-# Initialize screen and fonts
-screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT))
-pygame.display.set_caption("Pac-Man")
-font = pygame.font.SysFont('Arial', 22)
+ASSETS = Path(__file__).resolve().parent
+GHOST_FILES = ["ghost_red.webp", "ghost_green.webp", "ghost_Cyan.jpg", "ghost_blue.jpg", "ghost_PInko.jpg"]
 
-# Game board setup
-board = [
-    "############################",
-    "#............##............#",
-    "#.####.#####.##.#####.####.#",
-    "#o####.#####.##.#####.####o#",
-    "#.####.#####.##.#####.####.#",
-    "#..........................#",
-    "#.####.##.########.##.####.#",
-    "#.####.##.########.##.####.#",
-    "#......##....##....##......#",
-    "######.##### ## #####.######",
-    "######.##### ## #####.######",
-    "######.##          ##.######",
-    "######.## ###--### ##.######",
-    "######.## #      # ##.######",
-    "#      ## #      # ##       #",
-    "######.## #      # ##.######",
-    "######.## ######## ##.######",
-    "######.##          ##.######",
-    "######.## ######## ##.######",
-    "######.## ######## ##.######",
-    "#............##............#",
-    "#.####.#####.##.#####.####.#",
-    "#.####.#####.##.#####.####.#",
-    "#o..##................##..o#",
-    "###.##.##.########.##.##.###",
-    "###.##.##.########.##.##.###",
-    "#......##....##....##......#",
-    "#.##########.##.##########.#",
-    "#.##########.##.##########.#",
-    "#..........................#",
-    "############################"
-]
+KEYS = {
+    pygame.K_LEFT: "LEFT", pygame.K_a: "LEFT",
+    pygame.K_RIGHT: "RIGHT", pygame.K_d: "RIGHT",
+    pygame.K_UP: "UP", pygame.K_w: "UP",
+    pygame.K_DOWN: "DOWN", pygame.K_s: "DOWN",
+}
 
-# Game variables
-pacman_x, pacman_y = 9, 13  # Initial pacman position
-pacman_direction = 'LEFT'
-score = 0
-ghosts = [
-    {'x': 8, 'y': 7}, {'x': 15, 'y': 7}, {'x': 10, 'y': 10}, {'x': 12, 'y': 15}, {'x': 8, 'y': 6}
-]
-ghost_paths = [{}, {}, {}, {}, {}]  # Precomputed paths for static ghosts
 
-# Load Pac-Man and ghost images
-pacman_image = pygame.image.load('pacman_PNG.webp')
-pacman_image = pygame.transform.scale(pacman_image, (CELL_SIZE, CELL_SIZE))
+def load_sprite(name: str, fallback_colour) -> pygame.Surface:
+    """Load an image scaled to one cell; draw a coloured circle if it is missing."""
+    try:
+        img = pygame.image.load(str(ASSETS / name))
+        return pygame.transform.scale(img, (CELL_SIZE, CELL_SIZE))
+    except (pygame.error, FileNotFoundError):
+        surf = pygame.Surface((CELL_SIZE, CELL_SIZE), pygame.SRCALPHA)
+        pygame.draw.circle(surf, fallback_colour, (CELL_SIZE // 2, CELL_SIZE // 2), CELL_SIZE // 2)
+        return surf
 
-ghost_images = [
-    pygame.image.load('ghost_red.webp'),
-    pygame.image.load('ghost_green.webp'),
-    pygame.image.load('ghost_Cyan.jpg'),
-    pygame.image.load('ghost_blue.jpg'),
-    pygame.image.load('ghost_PInko.jpg')
-]
-ghost_images = [pygame.transform.scale(img, (CELL_SIZE, CELL_SIZE)) for img in ghost_images]
 
-# Heuristic for A* algorithm
-def heuristic(a, b):
-    return abs(a[0] - b[0]) + abs(a[1] - b[1])
-
-# A* algorithm for pathfinding
-def a_star_search(start, goal):
-    frontier = []
-    heapq.heappush(frontier, (0, start))
-    came_from = {}
-    cost_so_far = {}
-    came_from[start] = None
-    cost_so_far[start] = 0
-
-    while frontier:
-        _, current = heapq.heappop(frontier)
-
-        if current == goal:
-            break
-
-        x, y = current
-        for dx, dy in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
-            next = (x + dx, y + dy)
-            if board[next[1]][next[0]] != '#':
-                new_cost = cost_so_far[current] + 1
-                if next not in cost_so_far or new_cost < cost_so_far[next]:
-                    cost_so_far[next] = new_cost
-                    priority = new_cost + heuristic(goal, next)
-                    heapq.heappush(frontier, (priority, next))
-                    came_from[next] = current
-
-    return came_from
-
-# Reconstruct the path from A* results
-def reconstruct_path(came_from, start, goal):
-    current = goal
-    path = []
-    while current != start:
-        path.append(current)
-        current = came_from[current]
-    path.reverse()
-    return path
-
-# Draw the game board
-def draw_board():
-    for y, row in enumerate(board):
+def draw(screen, font, game: Game, sprites) -> None:
+    pacman_img, ghost_imgs = sprites
+    screen.fill(BLACK)
+    for y, row in enumerate(game.board):
         for x, cell in enumerate(row):
-            if cell == '#':
-                pygame.draw.rect(screen, BLUE, (x * CELL_SIZE, y * CELL_SIZE, CELL_SIZE, CELL_SIZE))
-            elif cell == '.':
-                pygame.draw.circle(screen, WHITE, (x * CELL_SIZE + CELL_SIZE // 2, y * CELL_SIZE + CELL_SIZE // 2), 3.75)
-            elif cell == 'o':
-                pygame.draw.circle(screen, WHITE, (x * CELL_SIZE + CELL_SIZE // 2, y * CELL_SIZE + CELL_SIZE // 2), 7.5)
+            px, py = x * CELL_SIZE, y * CELL_SIZE + HUD_HEIGHT
+            centre = (px + CELL_SIZE // 2, py + CELL_SIZE // 2)
+            if cell == WALL:
+                pygame.draw.rect(screen, BLUE, (px, py, CELL_SIZE, CELL_SIZE))
+            elif cell == PELLET:
+                pygame.draw.circle(screen, WHITE, centre, 3)
+            elif cell == POWER_PELLET:
+                pygame.draw.circle(screen, WHITE, centre, 7)
+    x, y = game.pacman
+    screen.blit(pacman_img, (x * CELL_SIZE, y * CELL_SIZE + HUD_HEIGHT))
+    for img, (gx, gy) in zip(ghost_imgs, game.ghosts):
+        screen.blit(img, (gx * CELL_SIZE, gy * CELL_SIZE + HUD_HEIGHT))
+    hud = font.render(f"Score: {game.score}    Pellets left: {game.pellets_left()}", True, GREEN)
+    screen.blit(hud, (10, 4))
 
-# Draw Pac-Man
-def draw_pacman():
-    screen.blit(pacman_image, (pacman_x * CELL_SIZE, pacman_y * CELL_SIZE))
 
-# Draw ghosts
-def draw_ghosts():
-    for i, ghost in enumerate(ghosts):
-        screen.blit(ghost_images[i], (ghost['x'] * CELL_SIZE, ghost['y'] * CELL_SIZE))
-
-# Move Pac-Man
-def move_pacman():
-    global pacman_x, pacman_y, score
-    if pacman_direction == 'LEFT' and board[pacman_y][pacman_x - 1] != '#':
-        pacman_x -= 1
-    elif pacman_direction == 'RIGHT' and board[pacman_y][pacman_x + 1] != '#':
-        pacman_x += 1
-    elif pacman_direction == 'UP' and board[pacman_y - 1][pacman_x] != '#':
-        pacman_y -= 1
-    elif pacman_direction == 'DOWN' and board[pacman_y + 1][pacman_x] != '#':
-        pacman_y += 1
-
-    if board[pacman_y][pacman_x] == '.':
-        board[pacman_y] = board[pacman_y][:pacman_x] + ' ' + board[pacman_y][pacman_x + 1:]
-        score += 10
-    elif board[pacman_y][pacman_x] == 'o':
-        board[pacman_y] = board[pacman_y][:pacman_x] + ' ' + board[pacman_y][pacman_x + 1:]
-        score += 50
-
-# Move ghosts
-def move_ghosts():
-    global ghost_paths
-    for i, ghost in enumerate(ghosts):
-        if i == 0 or i == 1:  # A* ghosts
-            path = reconstruct_path(a_star_search((ghost['x'], ghost['y']), (pacman_x, pacman_y)), (ghost['x'], ghost['y']), (pacman_x, pacman_y))
-            if path:
-                ghost['x'], ghost['y'] = path[0]
-        else:  # Static path ghosts
-            if ghost_paths[i]:
-                ghost['x'], ghost['y'] = ghost_paths[i].pop(0)
-            else:
-                while True:
-                    target_x = ghost['x'] + random.randint(-3, 3)
-                    target_y = ghost['y'] + random.randint(-3, 3)
-                    if 0 <= target_x < len(board[0]) and 0 <= target_y < len(board) and board[target_y][target_x] != '#':
-                        break
-                ghost_paths[i] = reconstruct_path(a_star_search((ghost['x'], ghost['y']), (target_x, target_y)), (ghost['x'], ghost['y']), (target_x, target_y))
-
-# Check for collisions
-def check_collisions():
-    for ghost in ghosts:
-        if ghost['x'] == pacman_x and ghost['y'] == pacman_y:
-            return True
-    return False
-
-# Check if all pellets are eaten
-def check_all_pellets_eaten():
-    for row in board:
-        if '.' in row or 'o' in row:
-            return False
-    return True
-
-# Reset game variables
-def reset_game():
-    global pacman_x, pacman_y, score, board
-    pacman_x, pacman_y = 9, 13
-    score = 0
-    board[:] = [
-        "############################",
-        "#............##............#",
-        "#.####.#####.##.#####.####.#",
-        "#o####.#####.##.#####.####o#",
-        "#.####.#####.##.#####.####.#",
-        "#..........................#",
-        "#.####.##.########.##.####.#",
-        "#.####.##.########.##.####.#",
-        "#......##....##....##......#",
-        "######.##### ## #####.######",
-        "######.##### ## #####.######",
-        "######.##          ##.######",
-        "######.## ###--### ##.######",
-        "######.## #      # ##.######",
-        "#      ## #      # ##       #",
-        "######.## #      # ##.######",
-        "######.## ######## ##.######",
-        "######.##          ##.######",
-        "######.## ######## ##.######",
-        "######.## ######## ##.######",
-        "#............##............#",
-        "#.####.#####.##.#####.####.#",
-        "#.####.#####.##.#####.####.#",
-        "#o..##................##..o#",
-        "###.##.##.########.##.##.###",
-        "###.##.##.########.##.##.###",
-        "#......##....##....##......#",
-        "#.##########.##.##########.#",
-        "#.##########.##.##########.#",
-        "#..........................#",
-        "############################"
-    ]
-
-# Game over screen
-def game_over():
-    while True:
-        screen.fill(BLACK)
-        message = font.render("Game Over! Press R to Restart or Q to Quit", True, WHITE)
-        screen.blit(message, (SCREEN_WIDTH // 8, SCREEN_HEIGHT // 3))
-        pygame.display.update()
-
-        for event in pygame.event.get():
-            if event.type == pygame.QUIT:
-                pygame.quit()
-                sys.exit()
-            elif event.type == pygame.KEYDOWN:
-                if event.key == pygame.K_q:
-                    pygame.quit()
-                    sys.exit()
-                elif event.key == pygame.K_r:
-                    reset_game()
-                    return
-
-# Main game loop
-def game_loop():
-    global pacman_direction
+def end_screen(screen, font, game: Game) -> bool:
+    """Show win/lose message. Returns True to restart, exits on Q."""
+    title = "You win!" if game.state == "won" else "Game over!"
+    lines = [title, f"Score: {game.score}", "Press R to restart or Q to quit"]
     clock = pygame.time.Clock()
     while True:
+        screen.fill(BLACK)
+        for i, text in enumerate(lines):
+            surf = font.render(text, True, YELLOW if i == 0 else WHITE)
+            screen.blit(surf, surf.get_rect(center=(SCREEN_WIDTH // 2, SCREEN_HEIGHT // 3 + i * 36)))
+        pygame.display.flip()
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT or (event.type == pygame.KEYDOWN and event.key == pygame.K_q):
+                return False
+            if event.type == pygame.KEYDOWN and event.key == pygame.K_r:
+                return True
+        clock.tick(30)
+
+
+def main() -> None:
+    pygame.init()
+    screen = pygame.display.set_mode((SCREEN_WIDTH, SCREEN_HEIGHT))
+    pygame.display.set_caption("Pac-Man (A* ghosts)")
+    font = pygame.font.SysFont("Arial", 22)
+    sprites = (
+        load_sprite("pacman_PNG.webp", YELLOW),
+        [load_sprite(f, (255, 80, 80)) for f in GHOST_FILES],
+    )
+    game = Game()
+    clock = pygame.time.Clock()
+
+    running = True
+    while running:
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
-                pygame.quit()
-                sys.exit()
-            elif event.type == pygame.KEYDOWN:
-                if event.key == pygame.K_LEFT:
-                    pacman_direction = 'LEFT'
-                elif event.key == pygame.K_RIGHT:
-                    pacman_direction = 'RIGHT'
-                elif event.key == pygame.K_UP:
-                    pacman_direction = 'UP'
-                elif event.key == pygame.K_DOWN:
-                    pacman_direction = 'DOWN'
+                running = False
+            elif event.type == pygame.KEYDOWN and event.key in KEYS:
+                game.turn(KEYS[event.key])
 
-        move_pacman()
-        move_ghosts()
+        if game.step() != "playing":
+            draw(screen, font, game, sprites)
+            pygame.display.flip()
+            pygame.time.wait(600)
+            if end_screen(screen, font, game):
+                game.reset()
+                continue
+            running = False
 
-        if check_collisions():
-            game_over()
-            continue
-
-        if check_all_pellets_eaten():
-            print("You Win!")
-            reset_game()
-
-        screen.fill(BLACK)
-        draw_board()
-        draw_pacman()
-        draw_ghosts()
-
-        score_text = font.render(f"Score: {score}", True, GREEN)
-        screen.blit(score_text, (10, 10))
-
+        draw(screen, font, game, sprites)
         pygame.display.flip()
         clock.tick(FPS)
 
-game_loop()
+    pygame.quit()
+    sys.exit()
+
+
+if __name__ == "__main__":
+    main()
